@@ -54,14 +54,17 @@ def media_year(year_id: int) -> str:
     return f"{abs(year_id):04d}"
 
 
-def _use_special_short_name(row: dict[str, str]) -> None:
-    """The API names special shows by negative year ID. Show them by short name instead."""
-    short_name = row.get("special_short_name", "").strip().lower()
+def year_from_media(value: str) -> str:
+    """Undo media_year(). Regular years start at 1960, so lower numbers are special IDs."""
+    return f"-{int(value)}" if value.isdigit() and int(value) < 1000 else value
+
+
+def _use_media_year(row: dict[str, str]) -> None:
+    """The API names special shows by negative year ID, as in -5sf1. The website uses 0005sf1."""
     year = row.get("year", "").strip()
     show = row.get("show", "").strip()
-    if short_name and year.startswith("-") and show.startswith(year):
-        rest = show[len(year):].lstrip("-")
-        row["show"] = f"{short_name}-{rest}" if rest else short_name
+    if re.fullmatch(r"-[1-9]\d*", year) and show.startswith(year):
+        row["show"] = media_year(int(year)) + show[len(year):].lstrip("-")
 
 
 def load_rows(path: Path) -> list[dict[str, str]]:
@@ -88,7 +91,7 @@ def load_rows(path: Path) -> list[dict[str, str]]:
     for source in source_rows:
         row = {key: "" if value is None else str(value) for key, value in source.items()}
         row["type"] = media_type(row.get("type", "v"))
-        _use_special_short_name(row)
+        _use_media_year(row)
         rows.append(row)
     return rows
 

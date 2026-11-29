@@ -130,11 +130,8 @@ def direct_recap_range(
 
 
 def split_key(key: str) -> tuple[str, str]:
-    """Split ``2025sf1`` or the special form ``is26-sf1`` into year and show code."""
-    if key[0:4].isdigit():
-        return key[0:4], key[4:]
-    year, _, show = key.partition("-")
-    return year, show
+    """Split ``2025sf1``, or ``0005sf1`` for special -5, into year and show code."""
+    return key[0:4], key[4:]
 
 
 def clip_range(row: Data, fade_duration: float) -> tuple[float, float]:
@@ -329,7 +326,7 @@ def render(job: RenderJob, args: common.Args) -> tuple[str, Path]:
     job.graph.write_text(graph, encoding="utf-8")
     metadata_input = input_count
     year, show_code = split_key(job.key)
-    year = song_api.year_label(year)
+    year = song_api.year_label(common.year_from_media(year))
     show_name = common.show_name_map.get(show_code, "NF")
     direction = "Reverse" if job.reverse else "Direct"
 

@@ -14,6 +14,7 @@ import app_cache
 import common
 import country_schemes
 import ffmpeg_tools
+import song_api
 
 RECAP_MEDIA_TYPES = {"v", "a"}
 DIRECT_RECAP_DURATION = 10.0
@@ -129,7 +130,11 @@ def direct_recap_range(
 
 
 def split_key(key: str) -> tuple[str, str]:
-    return key[0:4], key[4:]
+    """Split ``2025sf1`` or the special form ``is26-sf1`` into year and show code."""
+    if key[0:4].isdigit():
+        return key[0:4], key[4:]
+    year, _, show = key.partition("-")
+    return year, show
 
 
 def clip_range(row: Data, fade_duration: float) -> tuple[float, float]:
@@ -324,6 +329,7 @@ def render(job: RenderJob, args: common.Args) -> tuple[str, Path]:
     job.graph.write_text(graph, encoding="utf-8")
     metadata_input = input_count
     year, show_code = split_key(job.key)
+    year = song_api.year_label(year)
     show_name = common.show_name_map.get(show_code, "NF")
     direction = "Reverse" if job.reverse else "Direct"
 

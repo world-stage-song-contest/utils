@@ -7,14 +7,15 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import common
 import song_api
 
 SHOW_API_URL = "https://world-stage.org/api/show"
 
 
 def validate_show(year: str, show: str) -> None:
-    if not re.fullmatch(r"[0-9]{4}", year):
-        raise ValueError("Year must be four digits")
+    if common.year_key(year) != year:
+        raise ValueError("Year must be four digits or a lowercase special short name")
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", show):
         raise ValueError("Show must contain lowercase letters, numbers or separating hyphens")
 

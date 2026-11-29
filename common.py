@@ -7,6 +7,7 @@ import ctypes
 import csv
 import json
 import multiprocessing as mp
+import re
 from typing import cast
 
 OUT_HANDLE = sys.stdout
@@ -36,6 +37,33 @@ def media_type(value: object) -> str:
     return {"video": "v", "audio": "a"}.get(text, text)
 
 
+def year_key(value: object) -> str:
+    """Return a four-digit year, a special's negative year ID or a lowercase special short name."""
+    key = str(value or "").strip().lower()
+    if not re.fullmatch(r"\d{4}|-[1-9]\d*|[a-z][a-z0-9]*", key):
+        raise ValueError(f"Year must be four digits, a special's year ID or its short name, got {value!r}")
+    return key
+
+
+def is_special_year(key: str) -> bool:
+    return not re.fullmatch(r"\d{4}", key)
+
+
+def media_year(year_id: int) -> str:
+    """Return the year part of media names. Specials use their ID without the sign, as in ``ws0005sha``."""
+    return f"{abs(year_id):04d}"
+
+
+def _use_special_short_name(row: dict[str, str]) -> None:
+    """The API names special shows by negative year ID. Show them by short name instead."""
+    short_name = row.get("special_short_name", "").strip().lower()
+    year = row.get("year", "").strip()
+    show = row.get("show", "").strip()
+    if short_name and year.startswith("-") and show.startswith(year):
+        rest = show[len(year):].lstrip("-")
+        row["show"] = f"{short_name}-{rest}" if rest else short_name
+
+
 def load_rows(path: Path) -> list[dict[str, str]]:
     """Load CSV or JSON metadata into the canonical JSON field schema.
 
@@ -60,6 +88,7 @@ def load_rows(path: Path) -> list[dict[str, str]]:
     for source in source_rows:
         row = {key: "" if value is None else str(value) for key, value in source.items()}
         row["type"] = media_type(row.get("type", "v"))
+        _use_special_short_name(row)
         rows.append(row)
     return rows
 

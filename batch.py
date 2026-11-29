@@ -36,16 +36,23 @@ class BatchVideo:
     entry_code: str | None = None
     song_id: int | None = None
     original_link: str | None = None
+    year_name: str | None = None
 
     @property
     def name(self) -> str:
+        if common.is_special_year(self.year):
+            return f"ws{common.media_year(int(self.year))}{self.entry_code}"
         suffix = f"-{self.entry_code}" if self.entry_code is not None else ""
         return f"ws{self.year}{self.cc}{suffix}"
 
     @property
+    def year_label(self) -> str:
+        return self.year_name or self.year
+
+    @property
     def label(self) -> str:
         entry = f" entry {self.entry_code}" if self.entry_code is not None else ""
-        return f"{self.country} ({self.cc.upper()}) {self.year}{entry}"
+        return f"{self.country} ({self.cc.upper()}) {self.year_label}{entry}"
 
 
 @dataclass(frozen=True)
@@ -115,9 +122,14 @@ def video_rows(path: Path) -> BatchInput:
             skipped.append(f"row {index}: not a video")
             continue
 
-        year = row.get("year", "").strip()
-        if not re.fullmatch(r"\d{4}", year):
-            raise ValueError(f"row {index}: year must be a four-digit year, got {year!r}")
+        try:
+            year = common.year_key(row.get("year", ""))
+        except ValueError as exc:
+            raise ValueError(f"row {index}: {exc}") from exc
+        year_name = None
+        if common.is_special_year(year):
+            year_name = song_api.year_label(year)
+            year = str(song_api.resolve_year_id(year))
         cc = row.get("cc", "").strip().lower()
         if not re.fullmatch(r"[a-z]{2}", cc):
             raise ValueError(f"row {index}: cc must be a two-letter country code, got {cc!r}")
@@ -130,7 +142,11 @@ def video_rows(path: Path) -> BatchInput:
 
         entry_code = row.get("entry_code", "").strip() or None
         entry = f" entry {entry_code}" if entry_code is not None else ""
-        label = f"{country} ({cc.upper()}) {year}{entry}"
+        label = f"{country} ({cc.upper()}) {year_name or year}{entry}"
+        if common.is_special_year(year) and entry_code is None:
+            # Special media is named by entry code, as in ws0005sha.
+            skipped.append(f"row {index} ({year}/{cc}): special entry has no entry code")
+            continue
         media_link = row.get("media_link", "").strip()
         if not media_link:
             skipped.append(f"row {index} ({year}/{cc}): no media_link")
@@ -172,6 +188,7 @@ def video_rows(path: Path) -> BatchInput:
             entry_code=entry_code,
             song_id=song_id,
             original_link=row.get("original_link", "").strip() or media_link,
+            year_name=year_name,
         ))
 
     names = [video.name for video in videos]
@@ -221,7 +238,7 @@ def _partial_output(destination: Path) -> Path:
 
 def _media_tags(video: BatchVideo) -> ffmpeg_tools.MediaTags:
     return prepare.media_tags(
-        video.year, video.cc, video.artist, video.title, video.language, video.country,
+        video.year_label, video.cc, video.artist, video.title, video.language, video.country,
     )
 
 

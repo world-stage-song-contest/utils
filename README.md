@@ -14,7 +14,9 @@ JSON metadata; video preparation also embeds them in the output video.
 To update the website after uploading, enable **Update World Stage media links
 after upload**. The song ID is found automatically from the filename's year,
 country, and entry code: `ws1995pl.mp4` matches an entry without a code, while
-`ws1995pl-final.mp4` matches entry code `final`. Missing or ambiguous matches stop
+`ws1995pl-final.mp4` matches entry code `final`. A special is named by its year ID
+without the sign and its entry code: `ws0005sha.mp4` is entry `sha` in special -5
+(`is26`). Its country comes from the API. Missing or ambiguous matches stop
 preparation before processing or uploading. S3 settings and a song API token
 must be configured in Settings. Uploaded media, cover, and subtitle links
 are updated; omitted cover/subtitle links are left unchanged.

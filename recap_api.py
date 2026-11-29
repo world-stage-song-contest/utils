@@ -25,6 +25,11 @@ class ApiQuery:
     def __post_init__(self) -> None:
         if self.type not in API_TYPES: raise ValueError(f"Invalid API type: {self.type!r}")
         if self.specials not in SPECIALS: raise ValueError(f"Invalid API specials value: {self.specials!r}")
+        # The API returns no rows for a named special unless specials are included.
+        if self.specials == "false" and self.type in {"year", "show"}:
+            for show in self.shows:
+                if not show[:1].isdigit():
+                    raise ValueError(f"Set API specials to true or only to fetch the special {show!r}")
     def url(self) -> str:
         parameters = [("type", self.type), *(("show", show) for show in self.shows), ("specials", self.specials)]
         return f"{API_URL}?{urlencode(parameters)}"

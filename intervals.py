@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import csv
 import json
 from pathlib import Path
@@ -33,6 +33,8 @@ class Interval:
     interval: int
     title: str
     url: str
+    # The year part of media paths. Specials use their 4-digit ID, as in intervals/0005/f/i1.
+    media_year: str = field(default="", compare=False)
 
     @property
     def display_title(self) -> str:
@@ -41,7 +43,7 @@ class Interval:
 
     @property
     def key(self) -> str:
-        return f"intervals/{self.year}/{self.show}/i{self.interval}"
+        return f"intervals/{self.media_year or self.year}/{self.show}/i{self.interval}"
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,7 @@ class IntervalDownloadRequest:
 
 def parse_rows(rows: Iterable[object]) -> list[Interval]:
     entries: list[Interval] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str, int]] = set()
     for index, row in enumerate(rows, 1):
         if not isinstance(row, Mapping):
             raise ValueError(f"Row {index}: expected an object")
@@ -63,6 +65,7 @@ def parse_rows(rows: Iterable[object]) -> list[Interval]:
         # Numeric zero is a valid opening number, including in JSON input.
         values["interval"] = str(row.get("interval", "")).strip()
         try:
+            values["year"] = common.year_key(values["year"])
             show_api.validate_show(values["year"], values["show"])
             if not re.fullmatch(r"[0-9]+", values["interval"]):
                 raise ValueError("Interval number must be a nonnegative integer (0 is the opening)")
@@ -72,11 +75,11 @@ def parse_rows(rows: Iterable[object]) -> list[Interval]:
             if url.scheme not in {"http", "https"} or not url.netloc:
                 raise ValueError("URL must be an HTTP or HTTPS download link")
             entry = Interval(values["year"], values["show"], int(values["interval"]), values["title"], values["url"])
-            if entry.key in seen:
+            if (entry.year, entry.show, entry.interval) in seen:
                 raise ValueError(f"Duplicate interval: {entry.year}/{entry.show}/i{entry.interval}")
         except ValueError as exc:
             raise ValueError(f"Row {index}: {exc}") from exc
-        seen.add(entry.key)
+        seen.add((entry.year, entry.show, entry.interval))
         entries.append(entry)
     if not entries:
         raise ValueError("Add at least one opening or interval")
@@ -94,7 +97,7 @@ def load_entries(path: Path) -> list[Interval]:
 
 
 def save_entries(path: Path, entries: list[Interval]) -> None:
-    rows = [asdict(entry) for entry in entries]
+    rows = [{name: getattr(entry, name) for name in FIELDS} for entry in entries]
     with path.open("w", encoding="utf-8", newline="") as output:
         if path.suffix.lower() == ".csv":
             writer = csv.DictWriter(output, fieldnames=FIELDS)
@@ -122,9 +125,11 @@ def prepare_interval(
     """Stage a complete set of artifacts before replacing existing local files."""
     destination = output_directory / entry.key
     destination.parent.mkdir(parents=True, exist_ok=True)
+    year = song_api.year_label(entry.year)
+    album = f"{year} {entry.show}" if common.is_special_year(entry.year) else f"World Stage {year} {entry.show}"
     tags = ffmpeg_tools.MediaTags(
-        title=entry.display_title, artist="", album=f"World Stage {entry.year} {entry.show}",
-        keywords=f"{entry.year};{entry.show}", date=entry.year, location="", language="und",
+        title=entry.display_title, artist="", album=album,
+        keywords=f"{year};{entry.show}", date=prepare.tag_date(entry.year), location="", language="und",
     )
     with tempfile.TemporaryDirectory(prefix=".interval-", dir=destination.parent) as temporary:
         work = Path(temporary)
@@ -182,6 +187,8 @@ def execute(request: IntervalDownloadRequest) -> None:
         int(str(settings["av1_threads"])), str(settings["opus_bitrate"]),
     )
     media = ffmpeg_tools.FFmpeg(downloader.ffmpeg, str(settings["ffprobe"]), common.run)
+    year_ids = {year: song_api.resolve_year_id(year, token) for year in {entry.year for entry in entries}}
+    entries = [replace(entry, media_year=common.media_year(year_ids[entry.year])) for entry in entries]
     groups: dict[tuple[str, str], list[Interval]] = defaultdict(list)
     for entry in entries:
         groups[(entry.year, entry.show)].append(entry)

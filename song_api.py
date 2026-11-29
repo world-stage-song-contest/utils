@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from urllib.error import HTTPError, URLError
@@ -48,36 +49,79 @@ def _external_link(value: object) -> str | None:
     return None
 
 
-def find_song_id(token: str, *, year: str, country: str, entry_code: str | None = None) -> int:
-    """Resolve an exact filename identity without choosing an arbitrary entry."""
-    if not re.fullmatch(r"\d{4}", year):
-        raise ValueError(f"Song API year must be four digits, got {year!r}")
-    if not re.fullmatch(r"[a-z]{2}", country, flags=re.IGNORECASE):
-        raise ValueError(f"Song API country must be a two-letter code, got {country!r}")
-    code = (entry_code or "").strip().lower()
-    label = f"{country.upper()} {year}" + (f" entry {code}" if code else " (no entry code)")
-    # The country/year endpoint returns only the first regular-year entry.
-    # Fetch the full year so coded entries and ambiguous matches are visible.
-    request = Request(
-        f"{YEAR_API_URL}/{year}/songs",
-        headers={
-            **HTTP_HEADERS, "Authorization": f"Bearer {token.strip()}",
-            "Accept": "application/json", "Cache-Control": "no-cache",
-        },
-    )
+def _headers(token: str) -> dict[str, str]:
+    headers = {**HTTP_HEADERS, "Accept": "application/json", "Cache-Control": "no-cache"}
+    if token.strip():
+        headers["Authorization"] = f"Bearer {token.strip()}"
+    return headers
+
+
+def _get_result(url: str, token: str, what: str) -> object:
     try:
-        with urlopen(request, timeout=60) as response:
+        with urlopen(Request(url, headers=_headers(token)), timeout=60) as response:
             body = json.load(response)
     except (HTTPError, URLError) as exc:
         detail = _error_detail(exc) if isinstance(exc, HTTPError) else str(exc)
-        raise RuntimeError(f"Could not look up World Stage song for {label}: {detail}") from exc
-    rows = body.get("result") if isinstance(body, dict) else None
+        raise RuntimeError(f"Could not look up {what}: {detail}") from exc
+    return body.get("result") if isinstance(body, dict) else None
+
+
+@functools.cache
+def _year(key: str, token: str) -> dict:
+    result = _get_result(f"{YEAR_API_URL}/{key}", token, f"World Stage year {key}")
+    if not isinstance(result, dict) or type(result.get("year")) is not int:
+        raise ValueError(f"Year lookup returned an unexpected response for {key}")
+    return result
+
+
+def resolve_year_id(key: str, token: str = "") -> int:
+    """Return the API year ID for a year, a special's negative ID or a special short name."""
+    key = common.year_key(key)
+    if re.fullmatch(r"-?\d+", key):
+        return int(key)
+    return _year(key, token.strip())["year"]
+
+
+def year_label(key: str, token: str = "") -> str:
+    """Return the year as people read it: ``2025``, or a special's full name."""
+    key = common.year_key(key)
+    if not common.is_special_year(key):
+        return key
+    name = _year(key, token.strip()).get("special_name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"Year lookup returned no name for special {key}")
+    return name.strip()
+
+
+def year_matches(song: dict, year: str) -> bool:
+    """Match a song by year ID or by special short name."""
+    if re.fullmatch(r"-?\d+", year):
+        return str(song.get("year")) == year
+    return str(song.get("special_short_name") or "").strip().lower() == year
+
+
+def find_song(
+    token: str, *, year: str, country: str | None = None, entry_code: str | None = None,
+) -> dict:
+    """Resolve an exact filename identity without choosing an arbitrary entry.
+
+    Special filenames name only the entry code, so ``country`` may be omitted.
+    """
+    year = common.year_key(year)
+    if country is not None and not re.fullmatch(r"[a-z]{2}", country, flags=re.IGNORECASE):
+        raise ValueError(f"Song API country must be a two-letter code, got {country!r}")
+    code = (entry_code or "").strip().lower()
+    label = (f"{country.upper()} " if country else "") + year
+    label += f" entry {code}" if code else " (no entry code)"
+    # The country/year endpoint returns only the first regular-year entry.
+    # Fetch the full year so coded entries and ambiguous matches are visible.
+    rows = _get_result(f"{YEAR_API_URL}/{year}/songs", token, f"World Stage song for {label}")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("Song lookup returned an unexpected response; no song selected")
     matches = [
         row for row in rows
-        if str(row.get("year")) == year
-        and str(row.get("country_id", "")).strip().lower() == country.lower()
+        if year_matches(row, year)
+        and (country is None or str(row.get("country_id", "")).strip().lower() == country.lower())
         and str(row.get("entry_code") or "").strip().lower() == code
     ]
     if not matches:
@@ -87,7 +131,20 @@ def find_song_id(token: str, *, year: str, country: str, entry_code: str | None 
     song_id = matches[0].get("id")
     if type(song_id) is not int or song_id <= 0:
         raise ValueError(f"Song lookup returned an invalid song ID for {label}")
-    return song_id
+    return matches[0]
+
+
+def find_song_id(token: str, *, year: str, country: str | None = None, entry_code: str | None = None) -> int:
+    return find_song(token, year=year, country=country, entry_code=entry_code)["id"]
+
+
+def get_song(token: str, song_id: int) -> dict:
+    if song_id <= 0:
+        raise ValueError(f"Song API id must be positive, got {song_id!r}")
+    song = _get_result(f"{SONG_API_URL}/{song_id}", token, f"World Stage song {song_id}")
+    if not isinstance(song, dict) or song.get("id") != song_id:
+        raise ValueError(f"Song API returned an unexpected response for song {song_id}")
+    return song
 
 
 def update_song_links(
@@ -95,7 +152,7 @@ def update_song_links(
     *,
     song_id: int | None,
     year: str,
-    country: str,
+    country: str | None,
     video_link: str,
     poster_link: str | None = None,
     entry_code: str | None = None,
@@ -111,15 +168,15 @@ def update_song_links(
         raise ValueError("A World Stage song API token is required to update media links")
     if song_id is None:
         raise ValueError(
-            f"Song API update requires an id for {country.upper()} {year}"
+            f"Song API update requires an id for {(country or '').upper()} {year}"
             + (f" entry {entry_code}" if entry_code is not None else ""),
         )
     if song_id <= 0:
         raise ValueError(f"Song API id must be positive, got {song_id!r}")
-    if not re.fullmatch(r"\d{4}", year):
-        raise ValueError(f"Song API year must be four digits, got {year!r}")
-    if not re.fullmatch(r"[a-z]{2}", country, flags=re.IGNORECASE):
+    year = common.year_key(year)
+    if country is not None and not re.fullmatch(r"[a-z]{2}", country, flags=re.IGNORECASE):
         raise ValueError(f"Song API country must be a two-letter code, got {country!r}")
+    label = (f"{country.upper()} " if country else "") + year
 
     url = f"{SONG_API_URL}/{song_id}"
     headers = {
@@ -134,8 +191,10 @@ def update_song_links(
         current = body.get("result") if isinstance(body, dict) else None
         if not isinstance(current, dict) or current.get("id") != song_id:
             raise ValueError("Song API returned an unexpected song response; no links updated")
-        if str(current.get("year")) != year or str(current.get("country_id", "")).lower() != country.lower():
-            raise ValueError(f"Song {song_id} does not match {country.upper()} {year}; no links updated")
+        if not year_matches(current, year) or (
+            country is not None and str(current.get("country_id", "")).lower() != country.lower()
+        ):
+            raise ValueError(f"Song {song_id} does not match {label}; no links updated")
         if entry_code is not None and str(current.get("entry_code") or "").lower() != entry_code.lower():
             raise ValueError(f"Song {song_id} does not match entry {entry_code}; no links updated")
 
@@ -156,6 +215,6 @@ def update_song_links(
     except (HTTPError, URLError) as exc:
         entry = f" entry {entry_code}" if entry_code is not None else ""
         detail = _error_detail(exc) if isinstance(exc, HTTPError) else str(exc)
-        message = f"Could not update World Stage song links for {country.upper()} {year}{entry}: {detail}"
+        message = f"Could not update World Stage song links for {label}{entry}: {detail}"
         print(message, file=common.ERR_HANDLE)
         raise RuntimeError(message) from exc

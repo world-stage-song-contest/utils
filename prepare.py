@@ -18,6 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 import app_cache
 import app_config
+import common
 import country_schemes
 import ffmpeg_tools
 import song_api
@@ -121,20 +122,20 @@ class SongData:
             if not p.is_file():
                 raise FileNotFoundError(p)
 
-        # must look like wsYYYYcc.* or wsYYYYcc-<entry code>.*
-        pattern = re.compile(
-            r"^ws(?P<year>\d{4})(?P<cc>[a-z]{2})"
-            r"(?:-(?P<entry_code>[a-z0-9][a-z0-9-]*))?\.[^.]+$",
-        )
+        # Years: wsYYYYcc.* or wsYYYYcc-<entry code>.*
+        # Specials: ws<4-digit special ID><entry code>.*, such as ws0005sha.mov for special -5
         name = self.audio_path.name.lower()
-        m = pattern.match(name)
-        if not m:
+        self._year_label: str | None = None
+        if m := re.fullmatch(r"ws(\d{4})([a-z]{2})(?:-([a-z0-9][a-z0-9-]*))?\.[^.]+", name):
+            self._year, self._cc, self._entry_code = m[1], m[2], m[3]
+        elif (m := re.fullmatch(r"ws(\d{4})([a-z][a-z0-9]{2,})\.[^.]+", name)) and int(m[1]) > 0:
+            # The country is not in the name. use_api_song() fills it in.
+            self._year, self._cc, self._entry_code = f"-{int(m[1])}", None, m[2]
+        else:
             raise ValueError(
-                f"invalid filename {self.audio_path.name!r}, expected wsYYYYcc or wsYYYYcc-code",
+                f"invalid filename {self.audio_path.name!r}, expected wsYYYYcc, wsYYYYcc-code "
+                "or ws<special ID><entry code>",
             )
-        self._year = m.group("year")
-        self._cc = m.group("cc")
-        self._entry_code = m.group("entry_code")
 
     def output_path(self) -> Path:
         ext = '.mov' if self.image_type is None else '.m4a'
@@ -176,18 +177,38 @@ class SongData:
 
         return f"{self.base_name()}.vtt"
 
-    def year_cc(self) -> tuple[str, str]:
+    def year_cc(self) -> tuple[str, str | None]:
         return self._year, self._cc
 
     def entry_code(self) -> str | None:
         return self._entry_code
 
+    def is_special(self) -> bool:
+        return common.is_special_year(self._year)
+
+    def use_api_song(self, song: dict) -> None:
+        """Take the country of a special from its API song, and its full name from the API."""
+        if not song_api.year_matches(song, self._year):
+            raise ValueError(f"Song {song.get('id')} is not in special {self._year}")
+        api_code = str(song.get("entry_code") or "").strip().lower() or None
+        if api_code is not None and api_code != self._entry_code:
+            raise ValueError(f"Song {song.get('id')} has entry code {api_code}, not {self._entry_code}")
+        self._cc = str(song.get("country_id") or "").strip().lower()
+        self._entry_code = api_code
+        self._year_label = song_api.year_label(self._year)
+
     def formatted_artist(self) -> str:
         return formatted_artist(self.artist)
 
     def media_tags(self) -> ffmpeg_tools.MediaTags:
-        year, cc = self.year_cc()
-        return media_tags(year, cc, self.artist, self.title, self.language)
+        if self._cc is None:
+            raise ValueError(f"The country of {self.base_name()} is not known")
+        return media_tags(self._year_label or self._year, self._cc, self.artist, self.title, self.language)
+
+
+def tag_date(year: str) -> str:
+    """Specials have no year number, so they get no date tag."""
+    return "" if common.is_special_year(year) else year
 
 
 def media_tags(
@@ -206,7 +227,7 @@ def media_tags(
         artist=artist,
         album=f"{country_name} {year}",
         keywords=f"{country_name};{year}",
-        date=year,
+        date=tag_date(year),
         location=country_name,
         language=language,
     )
@@ -523,7 +544,16 @@ def execute(request: PrepareRequest) -> None:
                     subtitles_file=request.subtitles_file)
 
     song_id = request.song_id
-    if request.update_song_links and song_id is None:
+    if song.is_special():
+        # The tags need the country, which only the API knows for a special.
+        token = song_token or str(app_config.recap_settings()["song_api_token"]).strip()
+        year, _ = song.year_cc()
+        api_song = (song_api.get_song(token, song_id) if song_id is not None
+                    else song_api.find_song(token, year=year, entry_code=song.entry_code()))
+        song.use_api_song(api_song)
+        song_id = api_song["id"]
+        print(f"Found World Stage song {song_id} for {song.base_name()}", file=OUT_HANDLE)
+    elif request.update_song_links and song_id is None:
         if request.dry_run_mode:
             qprint(f"Would find the World Stage song ID from {song.base_name()}")
         else:
